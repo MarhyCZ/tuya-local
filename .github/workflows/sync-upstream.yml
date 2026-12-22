@@ -1,5 +1,11 @@
 # Keeps this fork on the latest make-all/tuya-local release, plus the
 # Oranžovka bulb config, and publishes a matching release for HACS.
+#
+# Upstream changes are applied as a patch, not merged, and the patch leaves
+# out .github/workflows/. The built-in GITHUB_TOKEN may not push changes to
+# workflow files, so merging upstream commits that edit their CI would be
+# rejected. Our copies of the upstream CI workflows therefore stay as they are.
+# .github/upstream-version records the last upstream release applied.
 name: Sync upstream release
 
 on:
@@ -14,14 +20,14 @@ jobs:
   sync:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: main
-          fetch-depth: 0
 
-      - name: Merge new upstream release and publish it
+      - name: Apply new upstream release and publish it
         env:
           GH_TOKEN: ${{ github.token }}
+          UPSTREAM: https://github.com/make-all/tuya-local.git
         run: |
           set -euo pipefail
           TAG=$(gh api repos/make-all/tuya-local/releases/latest --jq .tag_name)
@@ -31,13 +37,26 @@ jobs:
             exit 0
           fi
 
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git fetch --no-tags https://github.com/make-all/tuya-local.git "refs/tags/$TAG:refs/tags/upstream-$TAG"
-          # Fails (and GitHub emails you) if upstream ever touches our files.
-          git merge --no-edit -m "Merge upstream release $TAG" "upstream-$TAG"
-          git push origin main
+          PREV=$(cat .github/upstream-version)
+          if [ "$PREV" != "$TAG" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git fetch --no-tags "$UPSTREAM" \
+              "refs/tags/$PREV:refs/tags/upstream-$PREV" \
+              "refs/tags/$TAG:refs/tags/upstream-$TAG"
+            git diff --binary "upstream-$PREV" "upstream-$TAG" \
+              -- . ':(exclude).github/workflows' > "$RUNNER_TEMP/upstream.patch"
+            # Fails (and GitHub emails you) if upstream ever touches our files.
+            if [ -s "$RUNNER_TEMP/upstream.patch" ]; then
+              git apply --index --3way --whitespace=nowarn "$RUNNER_TEMP/upstream.patch"
+            fi
+            echo "$TAG" > .github/upstream-version
+            git add .github/upstream-version
+            git commit -q -m "Sync upstream release $TAG" \
+              -m "Changes from make-all/tuya-local $PREV..$TAG, without .github/workflows/."
+            git push origin main
+          fi
 
           gh release create "$OURS" --target main \
-            --title "$TAG + Oranžovka bulb" \
-            --notes "Upstream release [$TAG](https://github.com/make-all/tuya-local/releases/tag/$TAG) with the Oranžovka E27 1600-4000K bulb config added."
+            --title "$TAG + Oranžovka bulbs (E27, E14)" \
+            --notes "Upstream release [$TAG](https://github.com/make-all/tuya-local/releases/tag/$TAG) with the Oranžovka E27 and E14 1600-4000K bulb config added."
